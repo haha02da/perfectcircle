@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+body {
+  width:100vw; height:100vh; overflow:hidden;
+  background:#f5f0e8;
+  font-family:'Segoe UI',sans-serif;
+  cursor:crosshair;
+}
+#board {
+  width:100%; height:100%;
+  background:
+    linear-gradient(rgba(180,160,120,0.08) 1px,transparent 1px),
+    linear-gradient(90deg,rgba(180,160,120,0.08) 1px,transparent 1px),
+    #f5f0e8;
+  background-size:40px 40px;
+  position:relative;
+}
+canvas { position:absolute; top:0; left:0; width:100%; height:100%; touch-action:none; }
+
+#ui-top {
+  position:absolute; top:24px; left:50%; transform:translateX(-50%);
+  text-align:center; pointer-events:none; user-select:none;
+}
+#title { font-size:14px; font-weight:600; letter-spacing:3px; text-transform:uppercase; color:#8a7a60; opacity:.7; }
+#hint { margin-top:5px; font-size:12px; color:#a09070; opacity:.8; letter-spacing:1px; }
+
+/* Result panel */
+#result-panel {
+  position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
+  opacity:0; transition:opacity 0.4s; pointer-events:none;
+  display:flex; gap:24px; align-items:flex-start;
+}
+#result-panel.show { opacity:1; }
+
+/* Score table */
+.panel-box {
+  background:rgba(245,240,232,0.92);
+  border:1px solid rgba(160,144,112,0.35);
+  border-radius:12px;
+  padding:16px 20px;
+  backdrop-filter:blur(4px);
+}
+.panel-title {
+  font-size:11px; letter-spacing:2px; text-transform:uppercase;
+  color:#a09070; margin-bottom:10px; text-align:center;
+}
+#score-big {
+  font-size:72px; font-weight:700; line-height:1; text-align:center;
+  color:#3a2e1e;
+}
+#grade-big {
+  font-size:40px; font-weight:700; text-align:center; margin-top:2px;
+}
+#grade-msg {
+  font-size:12px; color:#8a7a60; text-align:center; margin-top:6px; letter-spacing:.5px;
+}
+
+.score-table { width:100%; border-collapse:collapse; font-size:12px; }
+.score-table th {
+  font-size:10px; letter-spacing:1.5px; text-transform:uppercase;
+  color:#a09070; font-weight:500; padding:4px 8px; border-bottom:1px solid rgba(160,144,112,0.25);
+  text-align:left;
+}
+.score-table th:last-child { text-align:right; }
+.score-table td { padding:5px 8px; color:#5a4a30; border-bottom:.5px solid rgba(160,144,112,0.15); }
+.score-table td:last-child { text-align:right; font-weight:600; }
+.score-table tr:last-child td { border-bottom:none; }
+.score-table .grade-cell { font-weight:700; }
+.row-current td { background:rgba(160,144,112,0.1); }
+.row-current td:first-child { border-radius:4px 0 0 4px; }
+.row-current td:last-child { border-radius:0 4px 4px 0; }
+
+#retry-btn {
+  position:absolute; bottom:32px; left:50%; transform:translateX(-50%);
+  padding:9px 28px; background:transparent;
+  border:1.5px solid #a09070; border-radius:20px;
+  font-size:12px; letter-spacing:2px; color:#6a5a40;
+  cursor:pointer; opacity:0; transition:opacity 0.4s, background 0.2s;
+  pointer-events:none; text-transform:uppercase;
+}
+#retry-btn.show { opacity:1; pointer-events:all; }
+#retry-btn:hover { background:rgba(160,144,112,0.12); }
+
+#drawing-indicator {
+  position:absolute; bottom:36px; left:50%; transform:translateX(-50%);
+  font-size:11px; color:#b0a080; letter-spacing:3px; text-transform:uppercase;
+  opacity:0; transition:opacity 0.3s; pointer-events:none;
+}
+</style>
+</head>
+<body>
+<div id="board">
+  <canvas id="c"></canvas>
+  <div id="ui-top">
+    <div id="title">Perfect Circle</div>
+    <div id="hint">원을 자유롭게 그려보세요</div>
+  </div>
+
+  <div id="result-panel">
+    <div class="panel-box" style="min-width:160px;">
+      <div class="panel-title">이번 결과</div>
+      <div id="score-big">—</div>
+      <div id="grade-big"></div>
+      <div id="grade-msg"></div>
+      <div style="margin-top:14px;">
+        <table class="score-table">
+          <thead>
+            <tr><th>항목</th><th>점수</th></tr>
+          </thead>
+          <tbody id="breakdown-body"></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="panel-box" style="min-width:220px;">
+      <div class="panel-title">최고 기록 TOP 10</div>
+      <table class="score-table">
+        <thead>
+          <tr><th>#</th><th>등급</th><th>시간</th><th>점수</th></tr>
+        </thead>
+        <tbody id="leaderboard-body"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div id="drawing-indicator">그리는 중...</div>
+  <button id="retry-btn" onclick="reset()">다시 그리기</button>
+</div>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+let pts = [], drawing = false, phase = 'idle';
+let records = [];
+
+function resize() { canvas.width = window.innerWidth; canvas.height = window.innerHeight; }
+resize();
+window.addEventListener('resize', resize);
+
+function getPos(e) {
+  const r = canvas.getBoundingClientRect();
+  if (e.touches) return { x: e.touches[0].clientX - r.left, y: e.touches[0].clientY - r.top };
+  return { x: e.clientX - r.left, y: e.clientY - r.top };
+}
+
+canvas.addEventListener('mousedown', startDraw);
+canvas.addEventListener('mousemove', moveDraw);
+canvas.addEventListener('mouseup', endDraw);
+canvas.addEventListener('touchstart', e => { e.preventDefault(); startDraw(e); }, { passive:false });
+canvas.addEventListener('touchmove', e => { e.preventDefault(); moveDraw(e); }, { passive:false });
+canvas.addEventListener('touchend', e => { e.preventDefault(); endDraw(); }, { passive:false });
+
+function startDraw(e) {
+  if (phase === 'result') return;
+  reset(true);
+  drawing = true; phase = 'drawing'; pts = [getPos(e)];
+  document.getElementById('drawing-indicator').style.opacity = '1';
+  document.getElementById('hint').style.opacity = '0';
+}
+function moveDraw(e) {
+  if (!drawing) return;
+  pts.push(getPos(e));
+  renderStroke();
+}
+function endDraw() {
+  if (!drawing) return;
+  drawing = false;
+  document.getElementById('drawing-indicator').style.opacity = '0';
+  if (pts.length < 20) { phase = 'idle'; document.getElementById('hint').style.opacity = '0.8'; return; }
+  analyze();
+}
+
+function renderStroke(extra) {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  if (pts.length < 2) return;
+  ctx.beginPath();
+  ctx.moveTo(pts[0].x, pts[0].y);
+  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+  ctx.strokeStyle = '#3a2e1e';
+  ctx.lineWidth = 3;
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  ctx.globalAlpha = 0.85;
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+  if (extra) extra();
+}
+
+function analyze() {
+  phase = 'analyzing';
+  const n = pts.length;
+  const cx = pts.reduce((s,p) => s+p.x, 0) / n;
+  const cy = pts.reduce((s,p) => s+p.y, 0) / n;
+  const radii = pts.map(p => Math.hypot(p.x-cx, p.y-cy));
+  const rMean = radii.reduce((a,b) => a+b, 0) / n;
+  const rStd = Math.sqrt(radii.reduce((s,r) => s+(r-rMean)**2, 0) / n);
+
+  const roundness = Math.max(0, 1 - (rStd/rMean) * 2.2);
+  const dist = Math.hypot(pts[0].x-pts[n-1].x, pts[0].y-pts[n-1].y);
+  const closure = Math.max(0, 1 - dist/(rMean*1.5));
+
+  let angVar = 0;
+  for (let i = 2; i < n; i++) {
+    const a1 = Math.atan2(pts[i-1].y-pts[i-2].y, pts[i-1].x-pts[i-2].x);
+    const a2 = Math.atan2(pts[i].y-pts[i-1].y, pts[i].x-pts[i-1].x);
+    let d = Math.abs(a2-a1);
+    if (d > Math.PI) d = 2*Math.PI - d;
+    angVar += d;
+  }
+  const smoothness = Math.max(0, 1 - (angVar/n) * 1.8);
+
+  const angles = pts.map(p => Math.atan2(p.y-cy, p.x-cx));
+  let totalAngle = 0;
+  for (let i = 1; i < angles.length; i++) {
+    let da = angles[i] - angles[i-1];
+    if (da > Math.PI) da -= 2*Math.PI;
+    if (da < -Math.PI) da += 2*Math.PI;
+    totalAngle += da;
+  }
+  const coverage = Math.min(1, Math.abs(totalAngle)/(Math.PI*1.8));
+
+  const raw = roundness*0.45 + closure*0.25 + smoothness*0.15 + coverage*0.15;
+  const score = Math.round(Math.min(100, Math.max(0, raw*100)));
+
+  const breakdown = [
+    { label: '원형도', w: 45, val: Math.round(roundness * 100) },
+    { label: '폐합도', w: 25, val: Math.round(closure * 100) },
+    { label: '부드러움', w: 15, val: Math.round(smoothness * 100) },
+    { label: '호 커버리지', w: 15, val: Math.round(coverage * 100) },
+  ];
+
+  const now = new Date();
+  const timeStr = now.getHours().toString().padStart(2,'0') + ':' + now.getMinutes().toString().padStart(2,'0') + ':' + now.getSeconds().toString().padStart(2,'0');
+  const { grade, msg, color } = getGrade(score);
+  const entry = { score, grade, time: timeStr, color };
+  records.push(entry);
+  records.sort((a,b) => b.score - a.score);
+  if (records.length > 10) records = records.slice(0,10);
+
+  showResult(score, cx, cy, rMean, breakdown, entry, color, grade, msg);
+}
+
+function getGrade(s) {
+  if (s >= 97) return { grade:'S+', msg:'완벽합니다! 인간을 넘었어요 ✦', color:'#1a6e3e' };
+  if (s >= 90) return { grade:'S',  msg:'거의 완벽한 원이에요!',          color:'#2e7d52' };
+  if (s >= 80) return { grade:'A',  msg:'훌륭해요! 아주 잘 그렸어요.',    color:'#4a7a2e' };
+  if (s >= 70) return { grade:'B',  msg:'좋아요. 조금만 더 연습하면!',    color:'#6a6a1e' };
+  if (s >= 55) return { grade:'C',  msg:'원에 가까워지고 있어요.',         color:'#7a4e1a' };
+  if (s >= 40) return { grade:'D',  msg:'조금 더 천천히 그려보세요.',      color:'#8a3a1a' };
+  return              { grade:'F',  msg:'동그랗게, 다시 한번!',            color:'#7a1e1e' };
+}
+
+function showResult(score, cx, cy, rMean, breakdown, entry, color, grade, msg) {
+  phase = 'result';
+  renderStroke(() => {
+    ctx.beginPath();
+    ctx.arc(cx, cy, rMean, 0, Math.PI*2);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([6,4]);
+    ctx.globalAlpha = 0.4;
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.globalAlpha = 1;
+  });
+
+  document.getElementById('score-big').textContent = score + '%';
+  document.getElementById('score-big').style.color = color;
+  document.getElementById('grade-big').textContent = grade;
+  document.getElementById('grade-big').style.color = color;
+  document.getElementById('grade-msg').textContent = msg;
+
+  // breakdown table
+  const bb = document.getElementById('breakdown-body');
+  bb.innerHTML = breakdown.map(r =>
+    `<tr><td>${r.label} <span style="color:#b0a080;font-size:10px;">(${r.w}%)</span></td><td style="font-weight:600;color:${color};">${r.val}</td></tr>`
+  ).join('') +
+  `<tr style="border-top:1px solid rgba(160,144,112,0.3);"><td style="font-weight:600;">총점</td><td style="font-weight:700;font-size:14px;color:${color};">${score}</td></tr>`;
+
+  // leaderboard
+  const lb = document.getElementById('leaderboard-body');
+  lb.innerHTML = records.map((rec, i) => {
+    const isCurrent = rec === entry && records.indexOf(rec) === i;
+    return `<tr class="${rec === entry ? 'row-current' : ''}">
+      <td style="color:#a09070;">${i+1}</td>
+      <td class="grade-cell" style="color:${rec.color};">${rec.grade}</td>
+      <td style="color:#a09070;font-size:11px;">${rec.time}</td>
+      <td style="color:${rec.color};">${rec.score}%</td>
+    </tr>`;
+  }).join('');
+
+  document.getElementById('result-panel').classList.add('show');
+  document.getElementById('retry-btn').classList.add('show');
+}
+
+function reset(silent) {
+  if (!silent) {
+    pts = [];
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    phase = 'idle';
+    document.getElementById('hint').style.opacity = '0.8';
+  }
+  document.getElementById('result-panel').classList.remove('show');
+  document.getElementById('retry-btn').classList.remove('show');
+}
+</script>
+</body>
+</html>
